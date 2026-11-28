@@ -58,7 +58,7 @@ def _parse_multipart(content_type: str, body: bytes) -> Tuple[Dict[str, str], Op
 class PolicyReviewHandler(BaseHTTPRequestHandler):
     """HTTP request handler serving static assets and JSON review APIs."""
 
-    server_version = "PolicyLens/1.0"
+    server_version = "TERMI/1.0"
 
     @property
     def storage(self) -> ReviewStorage:
@@ -279,7 +279,7 @@ def main() -> None:
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8080"))
     server = PolicyReviewServer((host, port), DEFAULT_DB_PATH)
-    print(f"PolicyLens T&C & Privacy Reviewer running at http://{host}:{port}", flush=True)
+    print(f"TERMI T&C & Privacy Reviewer running at http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
