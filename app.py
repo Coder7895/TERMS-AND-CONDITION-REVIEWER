@@ -114,6 +114,8 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
             ".js": "application/javascript; charset=utf-8",
             ".svg": "image/svg+xml",
             ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
             ".json": "application/json; charset=utf-8",
         }
         mime_header = ext_mime_map.get(safe_path.suffix.lower())

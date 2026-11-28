@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="static/logo.svg" alt="TERMIII Logo" width="84" />
+  <img src="static/logo.jpg" alt="TERMIII Logo" width="96" />
 </p>
 
 <h1 align="center">TERMIII</h1>
@@ -36,5 +36,5 @@ Then open **http://127.0.0.1:8080** in your browser.
 
 - `app.py` — HTTP server, REST API (`/api/analyze`, `/api/reviews`, `/api/health`), and security headers.
 - `analyzer/` — Document parsers (`.pdf`, `.docx`, `.html`, `.rtf`, `.txt`), SSRF-hardened URL fetcher, deterministic legal rules (`engine.py`), and trained TF-IDF + Logistic Regression clause classifier (`ml_model.py`, `model_weights.json`).
-- `static/` — Minimalist dark UI with a pure-black 3D space particle backdrop (`index.html`, `styles.css`, `app.js`, `space.js`, `logo.svg`).
+- `static/` — Minimalist dark UI with a pure-black 3D space particle backdrop (`index.html`, `styles.css`, `app.js`, `space.js`, `logo.jpg`).
 - `assets/screenshot.png` — Main page preview.
