@@ -16,11 +16,16 @@ import zipfile
 import zlib
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import List, Optional, Tuple
 
 
 MAX_FETCH_BYTES = 4 * 1024 * 1024  # 4 MB
+MAX_DECOMPRESSED_HTTP_BYTES = 8 * 1024 * 1024  # 8 MB cap against gzip/deflate bombs
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_UNCOMPRESSED_XML_BYTES = 12 * 1024 * 1024  # 12 MB cap against DOCX zip bombs
+MAX_PDF_STREAM_BYTES = 8 * 1024 * 1024  # 8 MB cap against PDF FlateDecode bombs
+ALLOWED_WEB_PORTS = {80, 443, 8080, 8443}
 REQUEST_TIMEOUT_SECONDS = 15
 
 BLOCK_TAGS = {
@@ -213,12 +218,21 @@ def _decode_bytes(data: bytes) -> str:
 
 
 def extract_docx_text(data: bytes) -> str:
-    """Extract paragraph text from a .docx archive using stdlib zipfile + XML."""
+    """Extract paragraph text from a .docx archive using bounded decompression & safe XML."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            xml_bytes = zf.read("word/document.xml")
+            info = zf.getinfo("word/document.xml")
+            if info.file_size > MAX_UNCOMPRESSED_XML_BYTES:
+                raise ValueError("DOCX document exceeds maximum safe uncompressed size.")
+            with zf.open(info) as doc_stream:
+                xml_bytes = doc_stream.read(MAX_UNCOMPRESSED_XML_BYTES + 1)
     except (zipfile.BadZipFile, KeyError) as exc:
         raise ValueError("Invalid or corrupted DOCX file.") from exc
+
+    if len(xml_bytes) > MAX_UNCOMPRESSED_XML_BYTES:
+        raise ValueError("DOCX document exceeds maximum safe uncompressed size.")
+    if b"<!DOCTYPE" in xml_bytes[:4096].upper() or b"<!ENTITY" in xml_bytes[:4096].upper():
+        raise ValueError("Rejected DOCX XML containing DTD/ENTITY declarations.")
 
     root = ET.fromstring(xml_bytes)
     paragraphs: List[str] = []
@@ -343,13 +357,20 @@ def extract_pdf_text(data: bytes) -> str:
         header_window = data[max(0, match.start() - 256) : match.start()]
         decoded = stream_data
         if b"/FlateDecode" in header_window or b"/Fl" in header_window:
-            try:
-                decoded = zlib.decompress(stream_data)
-            except zlib.error:
+            decompressed = None
+            for candidate in (stream_data, stream_data.strip(b"\r\n")):
                 try:
-                    decoded = zlib.decompress(stream_data.strip(b"\r\n"))
+                    decomp = zlib.decompressobj()
+                    out = decomp.decompress(candidate, MAX_PDF_STREAM_BYTES)
+                    if decomp.unconsumed_tail:
+                        raise ValueError("PDF stream exceeds safe uncompressed size limit.")
+                    decompressed = out
+                    break
                 except zlib.error:
                     continue
+            if decompressed is None:
+                continue
+            decoded = decompressed
 
         # Extract text blocks BT ... ET or Tj/TJ operators
         if b"Tj" not in decoded and b"TJ" not in decoded:
@@ -389,6 +410,8 @@ def extract_from_file(filename: str, data: bytes) -> ExtractionResult:
     """Extract text from an uploaded file based on its extension."""
     if len(data) > MAX_UPLOAD_BYTES:
         raise ValueError("File exceeds the 10 MB upload limit.")
+
+    filename = Path(filename.replace("\\", "/")).name or "uploaded.txt"
 
     ext = ""
     if "." in filename:
@@ -448,30 +471,34 @@ def _validate_public_url(url: str) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Please provide a valid http:// or https:// URL.")
 
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if port not in ALLOWED_WEB_PORTS:
+        raise ValueError("Only standard web ports (80, 443, 8080, 8443) are allowed.")
+
     hostname = parsed.hostname.lower()
     if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith(".local"):
         raise ValueError("Localhost and internal network URLs are not allowed.")
 
     try:
-        infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        infos = socket.getaddrinfo(hostname, port)
     except socket.gaierror as exc:
         raise ValueError(f"Could not resolve hostname '{hostname}'.") from exc
 
     for info in infos:
         ip_str = info[4][0]
-        try:
-            ip_obj = ipaddress.ip_address(ip_str)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_multicast
-                or ip_obj.is_reserved
-                or ip_obj.is_unspecified
-            ):
-                raise ValueError("Access to private or local IP addresses is blocked.")
-        except ValueError:
-            raise
+        ip_obj = ipaddress.ip_address(ip_str)
+        mapped = getattr(ip_obj, "ipv4_mapped", None)
+        if mapped is not None:
+            ip_obj = mapped
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise ValueError("Access to private or local IP addresses is blocked.")
     return url
 
 
@@ -491,18 +518,27 @@ def _urlopen_safe(req: urllib.request.Request, timeout: int = REQUEST_TIMEOUT_SE
     return opener.open(req, timeout=timeout)
 
 
+def _bounded_zlib_decompress(raw: bytes, wbits: int) -> bytes:
+    decomp = zlib.decompressobj(wbits)
+    out = decomp.decompress(raw, MAX_DECOMPRESSED_HTTP_BYTES)
+    if decomp.unconsumed_tail:
+        raise ValueError("Compressed HTTP payload exceeds safe decompression limit.")
+    out += decomp.flush(MAX_DECOMPRESSED_HTTP_BYTES - len(out))
+    return out
+
+
 def _decompress_http_body(raw: bytes, content_encoding: str) -> bytes:
-    """Decompress gzip or deflate HTTP payloads if the server/CDN compressed them."""
+    """Decompress gzip or deflate HTTP payloads with strict size bounds against decompression bombs."""
     enc = (content_encoding or "").lower()
     if "gzip" in enc or raw.startswith(b"\x1f\x8b"):
         try:
-            return gzip.decompress(raw)
-        except Exception:
+            return _bounded_zlib_decompress(raw, 16 + zlib.MAX_WBITS)
+        except zlib.error:
             pass
     if "deflate" in enc:
         for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
-                return zlib.decompress(raw, wbits)
+                return _bounded_zlib_decompress(raw, wbits)
             except zlib.error:
                 continue
     return raw

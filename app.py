@@ -6,6 +6,7 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import sys
 from email.parser import BytesParser
 from email.policy import default as email_default
@@ -35,18 +36,20 @@ MAX_REQUEST_BODY = MAX_UPLOAD_BYTES * 2  # allow base64 overhead
 
 def _parse_multipart(content_type: str, body: bytes) -> Tuple[Dict[str, str], Optional[Tuple[str, bytes]]]:
     """Parse multipart/form-data using stdlib email parser (Python 3.14 compatible)."""
+    if "\r" in content_type or "\n" in content_type or "boundary=" not in content_type.lower():
+        raise ValueError("Invalid multipart Content-Type header.")
     raw_msg = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8") + body
     msg = BytesParser(policy=email_default).parsebytes(raw_msg)
     fields: Dict[str, str] = {}
     uploaded_file: Optional[Tuple[str, bytes]] = None
     if msg.is_multipart():
         for part in msg.iter_parts():
-            disp = part.get("Content-Disposition", "")
             name = part.get_param("name", header="Content-Disposition")
             filename = part.get_filename()
             payload = part.get_payload(decode=True) or b""
             if filename:
-                uploaded_file = (filename, payload)
+                safe_name = Path(filename.replace("\\", "/")).name or "uploaded.txt"
+                uploaded_file = (safe_name, payload)
             elif name:
                 fields[name] = payload.decode("utf-8", errors="replace")
     return fields, uploaded_file
@@ -70,9 +73,11 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Permitted-Cross-Domain-Policies", "none")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none';",
         )
 
     def _send_json(self, status: int, data: Any = None, error: Optional[str] = None) -> None:
@@ -98,8 +103,9 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
     def _serve_static(self, rel_path: str) -> None:
         if rel_path in {"", "/"}:
             rel_path = "index.html"
-        safe_path = (STATIC_DIR / rel_path.lstrip("/")).resolve()
-        if not str(safe_path).startswith(str(STATIC_DIR.resolve())) or not safe_path.is_file():
+        static_root = STATIC_DIR.resolve()
+        safe_path = (static_root / rel_path.lstrip("/")).resolve()
+        if not safe_path.is_relative_to(static_root) or not safe_path.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, error="Resource not found.")
             return
         mime, _ = mimetypes.guess_type(str(safe_path))
@@ -130,8 +136,8 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/reviews/"):
             review_id = path[len("/api/reviews/"):].strip("/")
-            if not review_id:
-                self._send_json(HTTPStatus.BAD_REQUEST, error="Missing review ID.")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", review_id):
+                self._send_json(HTTPStatus.BAD_REQUEST, error="Invalid review ID.")
                 return
             item = self.storage.get(review_id)
             if not item:
@@ -147,6 +153,9 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if path.startswith("/api/reviews/"):
             review_id = path[len("/api/reviews/"):].strip("/")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", review_id):
+                self._send_json(HTTPStatus.BAD_REQUEST, error="Invalid review ID.")
+                return
             deleted = self.storage.delete(review_id)
             if not deleted:
                 self._send_json(HTTPStatus.NOT_FOUND, error="Review not found.")
@@ -177,9 +186,11 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
                     text = normalize_whitespace(fields["text"])
                     if len(text) < 40:
                         raise ValueError("Please paste at least 40 characters of policy text.")
+                    if len(text) > 500_000:
+                        raise ValueError("Policy text exceeds the 500,000-character limit.")
                     extraction = ExtractionResult(
                         text=text,
-                        title=fields.get("title", "").strip() or "Pasted Policy Text",
+                        title=fields.get("title", "").strip()[:120] or "Pasted Policy Text",
                         source_type="text",
                         source_label="Pasted text",
                     )
@@ -190,6 +201,8 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
                     payload = json.loads(body.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                     raise ValueError("Invalid JSON request body.") from exc
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON request body must be an object.")
 
                 mode = (payload.get("mode") or "").lower().strip()
                 if mode == "url" or (not mode and payload.get("url")):
@@ -198,7 +211,8 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
                         auto_discover=bool(payload.get("auto_discover", True)),
                     )
                 elif mode == "file" or (not mode and payload.get("content_base64")):
-                    filename = str(payload.get("filename") or "uploaded.txt")
+                    raw_filename = str(payload.get("filename") or "uploaded.txt")
+                    filename = Path(raw_filename.replace("\\", "/")).name or "uploaded.txt"
                     b64 = str(payload.get("content_base64") or "")
                     if "," in b64 and b64.startswith("data:"):
                         b64 = b64.split(",", 1)[1]
@@ -215,7 +229,7 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
                         raise ValueError("Policy text exceeds the 500,000-character limit.")
                     extraction = ExtractionResult(
                         text=raw_text,
-                        title=str(payload.get("title") or "").strip() or "Pasted Policy",
+                        title=str(payload.get("title") or "").strip()[:120] or "Pasted Policy",
                         source_type="text",
                         source_label="Pasted text",
                     )
@@ -238,8 +252,11 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, saved)
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, error=str(exc))
-        except Exception as exc:
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, error=f"Analysis failed: {exc}")
+        except Exception:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                error="Analysis failed due to an unexpected internal error.",
+            )
 
 
 class PolicyReviewServer(ThreadingHTTPServer):
