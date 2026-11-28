@@ -58,7 +58,7 @@ def _parse_multipart(content_type: str, body: bytes) -> Tuple[Dict[str, str], Op
 class PolicyReviewHandler(BaseHTTPRequestHandler):
     """HTTP request handler serving static assets and JSON review APIs."""
 
-    server_version = "TERMI/1.0"
+    server_version = "TERMIII/1.0"
 
     @property
     def storage(self) -> ReviewStorage:
@@ -108,11 +108,22 @@ class PolicyReviewHandler(BaseHTTPRequestHandler):
         if not safe_path.is_relative_to(static_root) or not safe_path.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, error="Resource not found.")
             return
-        mime, _ = mimetypes.guess_type(str(safe_path))
+        ext_mime_map = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".json": "application/json; charset=utf-8",
+        }
+        mime_header = ext_mime_map.get(safe_path.suffix.lower())
+        if not mime_header:
+            guessed, _ = mimetypes.guess_type(str(safe_path))
+            mime_header = f"{guessed or 'application/octet-stream'}; charset=utf-8"
         content = safe_path.read_bytes()
         self.send_response(HTTPStatus.OK)
         self._send_security_headers()
-        self.send_header("Content-Type", f"{mime or 'application/octet-stream'}; charset=utf-8")
+        self.send_header("Content-Type", mime_header)
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
@@ -279,7 +290,7 @@ def main() -> None:
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8080"))
     server = PolicyReviewServer((host, port), DEFAULT_DB_PATH)
-    print(f"TERMI T&C & Privacy Reviewer running at http://{host}:{port}", flush=True)
+    print(f"TERMIII T&C & Privacy Reviewer running at http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
