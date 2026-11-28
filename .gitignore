@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/
+tests/
+train_model.py
+README.md

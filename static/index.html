@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PolicyLens</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">§</span>
+        <div>
+          <h1>PolicyLens</h1>
+          <p>Short plain-English summaries for Terms &amp; Privacy Policies</p>
+        </div>
+      </div>
+
+      <button id="history-toggle" class="btn-ghost" type="button" aria-expanded="false" aria-controls="history-drawer">
+        History <span id="history-count" class="count-pill">0</span>
+      </button>
+    </header>
+
+    <aside id="history-drawer" class="history-drawer hidden" aria-label="Recent reviews">
+      <div class="drawer-head">
+        <span>Recent Reviews</span>
+        <button id="history-close" class="btn-icon" type="button" aria-label="Close history">×</button>
+      </div>
+      <ul id="history-list" class="history-list"></ul>
+    </aside>
+
+    <main class="main">
+      <!-- Input Card -->
+      <section class="card input-card" aria-label="Policy input">
+        <div class="tablist" role="tablist" aria-label="Input method">
+          <button
+            id="tab-upload"
+            class="tab-btn active"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-upload"
+            data-mode="file"
+            type="button"
+          >
+            Upload File
+          </button>
+          <button
+            id="tab-url"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-url"
+            data-mode="url"
+            type="button"
+          >
+            Website URL
+          </button>
+          <button
+            id="tab-text"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-text"
+            data-mode="text"
+            type="button"
+          >
+            Paste Text
+          </button>
+        </div>
+
+        <form id="review-form" novalidate>
+          <div id="panel-upload" class="tab-panel" role="tabpanel" aria-labelledby="tab-upload">
+            <label for="file-input" class="dropzone" id="dropzone">
+              <input
+                id="file-input"
+                type="file"
+                accept=".txt,.md,.html,.htm,.docx,.rtf,.pdf"
+                class="sr-only"
+              />
+              <span class="dropzone-title" id="dropzone-title">Drop a Terms or Privacy Policy file, or click to browse</span>
+              <span class="dropzone-hint" id="dropzone-hint">PDF, DOCX, HTML, TXT, MD, RTF · up to 10 MB</span>
+            </label>
+          </div>
+
+          <div id="panel-url" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-url">
+            <label for="url-input" class="sr-only">Website URL</label>
+            <input
+              id="url-input"
+              type="url"
+              placeholder="https://example.com/privacy or app homepage URL"
+              autocomplete="url"
+            />
+          </div>
+
+          <div id="panel-text" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-text">
+            <label for="title-input" class="sr-only">App or service name</label>
+            <input id="title-input" type="text" placeholder="App / service name (optional)" maxlength="100" class="mb-sm" />
+            <label for="text-input" class="sr-only">Policy text</label>
+            <textarea
+              id="text-input"
+              rows="6"
+              placeholder="Paste Terms &amp; Conditions or Privacy Policy text..."
+            ></textarea>
+          </div>
+
+          <div id="form-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div class="form-footer">
+            <button id="analyze-btn" class="btn-primary" type="submit">
+              <span id="analyze-btn-label">Summarize Policy</span>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Loading State -->
+      <section id="loading-state" class="card state-card hidden" aria-live="polite">
+        <div class="spinner" aria-hidden="true"></div>
+        <p id="loading-title" class="state-title">Reviewing policy...</p>
+        <p class="state-sub">Generating your 4-paragraph summary.</p>
+      </section>
+
+      <!-- Empty State -->
+      <section id="empty-state" class="empty-minimal">
+        <p>Upload a file, paste a website URL, or paste text above to get a 4-paragraph summary covering data selling, ads, legal catches, and overall risk.</p>
+      </section>
+
+      <!-- Results View -->
+      <section id="report-view" class="report hidden" aria-live="polite">
+        <div class="card report-card">
+          <div class="report-top">
+            <div class="report-title-wrap">
+              <div class="meta-line">
+                <span id="doc-type-badge" class="meta-tag"></span>
+                <span id="read-time-badge" class="meta-sep"></span>
+                <span id="word-count-badge" class="meta-sep"></span>
+              </div>
+              <h2 id="report-title"></h2>
+              <p id="report-source" class="report-source"></p>
+            </div>
+
+            <div class="grade-pill" id="score-card">
+              <span class="grade-letter" id="score-grade">A</span>
+              <span class="grade-meta">
+                <strong id="score-number">85/100</strong>
+                <small id="score-verdict">User-Friendly</small>
+              </span>
+            </div>
+          </div>
+
+          <div id="warnings-box" class="alert alert-info hidden"></div>
+
+          <div id="discovered-box" class="discovered-box hidden">
+            <span class="subtle-label">Other policy links found</span>
+            <div id="discovered-links" class="discovered-links"></div>
+          </div>
+
+          <!-- 4-Paragraph Short Summary -->
+          <div id="summary-paragraphs" class="summary-paragraphs"></div>
+
+          <div class="report-actions">
+            <button id="copy-summary-btn" class="btn-ghost btn-sm" type="button">Copy Summary</button>
+            <button id="export-md-btn" class="btn-ghost btn-sm" type="button">Export .md</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Details (Proof, Scores, Facts, Raw Text) -->
+        <details class="details-card">
+          <summary>
+            <span>Detailed Findings &amp; Clause Proof</span>
+            <span class="summary-counts" id="findings-summary-counts"></span>
+          </summary>
+          <div class="details-body">
+            <div class="filter-row">
+              <button class="filter-btn active" data-filter="all" type="button">All</button>
+              <button class="filter-btn" data-filter="high" type="button">Red Flags</button>
+              <button class="filter-btn" data-filter="medium" type="button">Watchouts</button>
+              <button class="filter-btn" data-filter="positive" type="button">Good Signs</button>
+            </div>
+            <div id="findings-list" class="findings-list"></div>
+          </div>
+        </details>
+
+        <details class="details-card">
+          <summary>
+            <span>Category Scores &amp; Detected Facts</span>
+          </summary>
+          <div class="details-body">
+            <div id="category-bars" class="category-bars"></div>
+            <dl id="key-facts" class="facts-grid hidden"></dl>
+          </div>
+        </details>
+
+        <details class="details-card">
+          <summary><span>Extracted Document Text</span></summary>
+          <div class="details-body">
+            <pre id="text-preview" class="raw-text"></pre>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
